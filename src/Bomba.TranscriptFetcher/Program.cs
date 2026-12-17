@@ -10,11 +10,18 @@ var configuration = new ConfigurationBuilder()
     .AddJsonFile("appsettings.Development.json", optional: true, reloadOnChange: true)
     .Build();
 
-var EXTRACT_SCRIPTS = configuration.GetValue<bool>("FeatureFlags:ExtractScripts", true);
-var CHUNK_SCRIPTS = configuration.GetValue<bool>("FeatureFlags:ChunkScripts", false);
-var GENERATE_EMBEDDINGS = configuration.GetValue<bool>("FeatureFlags:GenerateEmbeddings", false);
-var EXTRACT_ONLY_MISSING = configuration.GetValue<bool>("FeatureFlags:ExtractOnlyMissing", true);
-var SHOW_SKIP_INFO = configuration.GetValue<bool>("FeatureFlags:ShowSkipInfo", false);
+if (args.Length == 0 || args.Any(a => a.StartsWith('-')))
+{
+    PrintUsage();
+    return 1;
+}
+
+var targets = ResolveTargets(args);
+if (targets.Count == 0)
+{
+    Console.WriteLine("[MAIN] No ingestion targets found.");
+    return 1;
+}
 
 var openRouterApiKey = configuration.GetValue<string>("OpenRouterApiKey");
 
@@ -25,32 +32,76 @@ var scriptExtractor = new ScriptExtractor(bombaDb);
 var scriptChunker = new ScriptChunker(bombaDb);
 var embeddingService = new OpenRouterEmbeddingService(openRouterApiKey);
 var scriptEmbeddingService = new ScriptEmbeddingService(bombaDb, embeddingService);
-//var scriptFinder = new ScriptFinder(bombaDb, embeddingService);
 
-if (EXTRACT_SCRIPTS)
+Console.WriteLine($"[MAIN] Starting ingestion for {targets.Count} target(s)...");
+
+foreach (var target in targets)
 {
-    Console.WriteLine("[MAIN] Starting script extraction process...");
-    var videoPlaylists = new[]
+    if (IsPlaylistUrl(target))
     {
-        "https://www.youtube.com/playlist?list=PLHtUOYOPwzJGGZkjR-FspIL17YtSBGaCR", // Kapitan Bomba
-        "https://www.youtube.com/playlist?list=PLHtUOYOPwzJEC3FKnhMtBGgXaITMR21U3", // Laserowy Gniew Dzidy
-        "https://www.youtube.com/playlist?list=PLdhsyudOIKSaIGhF4ul0_eOxsoLXOwWRB" // Galaktyczne Lektury
-    };
+        await scriptExtractor.ExtractScriptsForPlaylist(target);
+    }
+    else
+    {
+        var videoMetadata = await YoutubeMetadataDownloader.GetVideoMetadataAsync(target);
+        if (videoMetadata is null)
+        {
+            Console.WriteLine($"[MAIN] Failed to resolve video metadata, skipping: {target}");
+            continue;
+        }
 
-    foreach (var videoPlaylist in videoPlaylists)
-    {
-        await scriptExtractor.ExtractScriptsForPlaylist(videoPlaylist, EXTRACT_ONLY_MISSING, SHOW_SKIP_INFO);
+        await scriptExtractor.ExtractScript(videoMetadata);
     }
 }
 
-if (CHUNK_SCRIPTS)
+// Chunking and embedding are driven by DB state, so they also pick up
+// anything left unfinished by an earlier interrupted run.
+await scriptChunker.GetScriptChunks();
+await scriptEmbeddingService.GenerateAndStoreEmbeddingsAsync();
+
+Console.WriteLine("[MAIN] Ingestion completed.");
+return 0;
+
+static void PrintUsage()
 {
-    await scriptChunker.GetScriptChunks();
+    Console.WriteLine("Usage: Bomba.TranscriptFetcher <video-url | playlist-url | file-with-urls> [...]");
+    Console.WriteLine("  video-url      Single YouTube video URL");
+    Console.WriteLine("  playlist-url   YouTube playlist URL");
+    Console.WriteLine("  file-with-urls Text file with one URL per line (# comments allowed)");
+    Console.WriteLine("Each target is ingested through all stages: extract -> chunk -> embed.");
 }
 
-if (GENERATE_EMBEDDINGS)
+static List<string> ResolveTargets(string[] arguments)
 {
-    await scriptEmbeddingService.GenerateAndStoreEmbeddingsAsync();
+    var targets = new List<string>();
+
+    foreach (var argument in arguments)
+    {
+        if (File.Exists(argument))
+        {
+            foreach (var line in File.ReadLines(argument))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+                    continue;
+                targets.Add(trimmed);
+            }
+        }
+        else
+        {
+            targets.Add(argument.Trim());
+        }
+    }
+
+    return targets.Distinct().ToList();
+}
+
+static bool IsPlaylistUrl(string url)
+{
+    if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        return false;
+
+    return uri.AbsolutePath.StartsWith("/playlist", StringComparison.OrdinalIgnoreCase);
 }
 
 async Task ExportBombaDbToJson(string filePath)

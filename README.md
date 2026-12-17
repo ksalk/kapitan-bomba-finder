@@ -27,7 +27,7 @@ When a user runs the `/bomba <search-text>` command in Discord:
 
 The `Bomba.TranscriptFetcher` console application handles content ingestion:
 
-1. **Playlist Processing**: Iterates through YouTube playlists (Kapitan Bomba, Laserowy Gniew Dzidy, Galaktyczne Lektury)
+1. **Target Processing**: Accepts video URLs, playlist URLs, or a file with one URL per line as arguments and runs every stage (extract → chunk → embed) in a single invocation. Chunking and embedding are driven by DB state, so interrupted runs resume safely.
 
 2. **Transcript Extraction** (in order of preference):
    - Attempts to download Polish subtitles directly from YouTube

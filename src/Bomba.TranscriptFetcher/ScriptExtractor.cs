@@ -2,50 +2,13 @@ using Bomba.DB;
 
 public class ScriptExtractor(BombaDbContext bombaDb)
 {
-    public async Task ExtractScriptsForPlaylist(string youtubePlaylistUrl, bool extractOnlyMissing, bool showSkipInfo)
+    public async Task ExtractScriptsForPlaylist(string youtubePlaylistUrl, bool extractOnlyMissing = true, bool showSkipInfo = false)
     {
         var videosMetadata = await YoutubeMetadataDownloader.GetPlaylistVideosAsync(youtubePlaylistUrl);
 
         foreach (var videoMetadata in videosMetadata)
         {
-            var existingEntry = bombaDb.VideoScripts.FirstOrDefault(vs => vs.VideoId == videoMetadata.Id);
-            if (existingEntry != null && extractOnlyMissing)
-            {
-                if (showSkipInfo)
-                    Console.WriteLine($"[MAIN] Script already exists for video: {videoMetadata}, skipping...");
-                continue;
-            }
-
-            Console.WriteLine($"[MAIN] Processing video: {videoMetadata}");
-
-            var script = await TryGettingVideoScript(videoMetadata);
-            if (script is null)
-            {
-                Console.WriteLine($"[MAIN] Failed to extract script for video: {videoMetadata}");
-                continue;
-            }
-
-            // Store the extracted script in the database        
-            if (existingEntry != null)
-            {
-                existingEntry.Transcript = script.Text;
-                existingEntry.Segments = script.Segments.ToList();
-            }
-            else
-            {
-                var videoEntry = new VideoScript
-                {
-                    VideoId = videoMetadata.Id,
-                    Title = videoMetadata.Title,
-                    VideoUrl = videoMetadata.Url,
-                    Transcript = script.Text,
-                    Segments = script.Segments.ToList()
-                };
-                bombaDb.VideoScripts.Add(videoEntry);
-            }
-
-            Console.WriteLine($"[MAIN] Successfully processed video: {videoMetadata}");
-            await bombaDb.SaveChangesAsync();
+            await ExtractScript(videoMetadata, extractOnlyMissing, showSkipInfo);
         }
 
         Console.WriteLine("[MAIN] Script extraction process completed.");
@@ -62,6 +25,48 @@ public class ScriptExtractor(BombaDbContext bombaDb)
         {
             Console.WriteLine($"[MAIN] Missing video in DB: {missingVideo}");
         }
+    }
+
+    public async Task ExtractScript(YoutubeVideoMetadata videoMetadata, bool extractOnlyMissing = true, bool showSkipInfo = false)
+    {
+        var existingEntry = bombaDb.VideoScripts.FirstOrDefault(vs => vs.VideoId == videoMetadata.Id);
+        if (existingEntry != null && extractOnlyMissing)
+        {
+            if (showSkipInfo)
+                Console.WriteLine($"[MAIN] Script already exists for video: {videoMetadata}, skipping...");
+            return;
+        }
+
+        Console.WriteLine($"[MAIN] Processing video: {videoMetadata}");
+
+        var script = await TryGettingVideoScript(videoMetadata);
+        if (script is null)
+        {
+            Console.WriteLine($"[MAIN] Failed to extract script for video: {videoMetadata}");
+            return;
+        }
+
+        // Store the extracted script in the database
+        if (existingEntry != null)
+        {
+            existingEntry.Transcript = script.Text;
+            existingEntry.Segments = script.Segments.ToList();
+        }
+        else
+        {
+            var videoEntry = new VideoScript
+            {
+                VideoId = videoMetadata.Id,
+                Title = videoMetadata.Title,
+                VideoUrl = videoMetadata.Url,
+                Transcript = script.Text,
+                Segments = script.Segments.ToList()
+            };
+            bombaDb.VideoScripts.Add(videoEntry);
+        }
+
+        Console.WriteLine($"[MAIN] Successfully processed video: {videoMetadata}");
+        await bombaDb.SaveChangesAsync();
     }
 
     private async Task<ExtractedScript?> TryGettingVideoScript(YoutubeVideoMetadata videoMetadata)
