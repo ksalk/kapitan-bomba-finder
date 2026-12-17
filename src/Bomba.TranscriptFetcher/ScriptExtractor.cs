@@ -1,4 +1,6 @@
 using Bomba.DB;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 public class ScriptExtractor(BombaDbContext bombaDb)
 {
@@ -29,7 +31,7 @@ public class ScriptExtractor(BombaDbContext bombaDb)
 
     public async Task ExtractScript(YoutubeVideoMetadata videoMetadata, bool extractOnlyMissing = true, bool showSkipInfo = false)
     {
-        var existingEntry = bombaDb.VideoScripts.FirstOrDefault(vs => vs.VideoId == videoMetadata.Id);
+        var existingEntry = await bombaDb.VideoScripts.FirstOrDefaultAsync(vs => vs.VideoId == videoMetadata.Id);
         if (existingEntry != null && extractOnlyMissing)
         {
             if (showSkipInfo)
@@ -46,27 +48,44 @@ public class ScriptExtractor(BombaDbContext bombaDb)
             return;
         }
 
-        // Store the extracted script in the database
+        // Upsert the extracted script in the database
+        VideoScript? addedEntry = null;
         if (existingEntry != null)
         {
-            existingEntry.Transcript = script.Text;
-            existingEntry.Segments = script.Segments.ToList();
+            ApplyScript(existingEntry, videoMetadata, script);
         }
         else
         {
-            var videoEntry = new VideoScript
-            {
-                VideoId = videoMetadata.Id,
-                Title = videoMetadata.Title,
-                VideoUrl = videoMetadata.Url,
-                Transcript = script.Text,
-                Segments = script.Segments.ToList()
-            };
-            bombaDb.VideoScripts.Add(videoEntry);
+            addedEntry = new VideoScript();
+            ApplyScript(addedEntry, videoMetadata, script);
+            bombaDb.VideoScripts.Add(addedEntry);
+        }
+
+        try
+        {
+            await bombaDb.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (addedEntry is not null &&
+            ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            // Another ingestion run inserted the same video concurrently; update that row instead
+            bombaDb.Entry(addedEntry).State = EntityState.Detached;
+            var concurrentEntry = await bombaDb.VideoScripts.FirstAsync(vs => vs.VideoId == videoMetadata.Id);
+            ApplyScript(concurrentEntry, videoMetadata, script);
+            await bombaDb.SaveChangesAsync();
         }
 
         Console.WriteLine($"[MAIN] Successfully processed video: {videoMetadata}");
-        await bombaDb.SaveChangesAsync();
+    }
+
+    private static void ApplyScript(VideoScript entry, YoutubeVideoMetadata videoMetadata, ExtractedScript script)
+    {
+        entry.VideoId = videoMetadata.Id;
+        entry.Title = videoMetadata.Title;
+        entry.VideoUrl = videoMetadata.Url;
+        entry.Transcript = script.Text;
+        entry.Segments = script.Segments.ToList();
+        entry.ExtractionType = script.ExtractionType;
     }
 
     private async Task<ExtractedScript?> TryGettingVideoScript(YoutubeVideoMetadata videoMetadata)

@@ -25,6 +25,10 @@ public class BombaDbContext : DbContext
             .HasKey(v => v.Id);
 
         modelBuilder.Entity<VideoScript>()
+            .HasIndex(v => v.VideoId)
+            .IsUnique();
+
+        modelBuilder.Entity<VideoScript>()
             .Property(v => v.Segments)
             .HasConversion(
                 v => JsonSerializer.Serialize(v),
